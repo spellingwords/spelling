@@ -40,6 +40,8 @@ canvas{width:100%;height:240px;touch-action:none;border:2px solid var(--rule);bo
     <label>Name<input id="name"></label>
     <label>Words, one per line. To add a sentence: word | sentence
       <textarea id="words" rows="10"></textarea></label>
+    <label>Google Sheet link (published as CSV). When set, the sheet replaces the lists above.
+      <input id="sheet" type="url"></label>
     <label>Email alert address (Formspree or Apps Script link)<input id="hook" type="url"></label>
     <div class="row">
       <button class="go" id="save">Save list</button>
@@ -66,7 +68,10 @@ try { data = JSON.parse(localStorage.getItem(KEY)) || data; } catch (e) {}
 const store = () => { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {} };
 
 const SAY = { "A.M.": "A M", "P.M.": "P M", "Blvd.": "Boulevard", "Ave.": "Avenue", "St.": "Street",
-  "Dr.": "Doctor", "Mon.": "Monday", "Tues.": "Tuesday", "Jan.": "January", "Feb.": "February" };
+  "Dr.": "Doctor", "Mon.": "Monday", "Tues.": "Tuesday", "Jan.": "January", "Feb.": "February",
+  "Mar.": "March", "Apr.": "April", "Aug.": "August", "Sept.": "September", "Oct.": "October", "Nov.": "November",
+  "Dec.": "December", "Wed.": "Wednesday", "Thurs.": "Thursday", "Fri.": "Friday", "Sat.": "Saturday", "Sun.": "Sunday",
+  "Rd.": "Road", "Mr.": "Mister", "Mrs.": "Missus" };
 const MODES = ["Type it", "Write it", "Pick it"];
 let mode = 0, i = 0, score = 0, missed = [], done = false;
 const kid = () => data.kids[data.kid];
@@ -217,6 +222,7 @@ async function finish() {
 function fill() {
   $("name").value = kid().name;
   $("hook").value = kid().hook;
+  $("sheet").value = data.sheet || "";
   $("words").value = kid().words.map(x => x.s ? x.w + " | " + x.s : x.w).join("\n");
   $("link").hidden = true;
   $("note").textContent = "";
@@ -228,9 +234,11 @@ function save() {
   }).filter(x => x.w);
   if (!words.length) { $("note").textContent = "Add at least one word."; return false; }
   data.kids[data.kid] = { name: $("name").value.trim() || "Kid " + (data.kid + 1), hook: $("hook").value.trim(), words };
+  data.sheet = $("sheet").value.trim();
   store();
   start();
   $("note").textContent = "Saved on this device.";
+  sync();
   return true;
 }
 $("parent").onclick = () => {
@@ -259,6 +267,48 @@ $("share").onclick = () => {
   $("note").textContent = "Copy this link and open it on your child's tablet.";
 };
 
+function readCSV(text) {
+  const rows = [[""]];
+  let quoted = false;
+  for (let n = 0; n < text.length; n++) {
+    const c = text[n], row = rows[rows.length - 1];
+    if (c === '"') {
+      if (quoted && text[n + 1] === '"') { row[row.length - 1] += c; n++; }
+      else quoted = !quoted;
+    } else if (c === "," && !quoted) row.push("");
+    else if (c === "\n" && !quoted) rows.push([""]);
+    else if (c !== "\r") row[row.length - 1] += c;
+  }
+  return rows;
+}
+async function sync() {
+  const url = data.sheet;
+  if (!url) return;
+  try {
+    const res = await fetch(url + (url.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store" });
+    const text = await res.text();
+    if (!res.ok || text.trim().startsWith("<")) throw new Error("not a CSV link");
+    const rows = readCSV(text).slice(1);
+    let changed = false;
+    data.kids.forEach((k, col) => {
+      const words = rows.map(r => {
+        const [w, ...s] = (r[col] || "").split("|");
+        return { w: w.trim(), s: s.join("|").trim() };
+      }).filter(x => x.w);
+      if (words.length && JSON.stringify(words) !== JSON.stringify(k.words)) {
+        k.words = words;
+        if (col === data.kid) changed = true;
+      }
+    });
+    store();
+    if (changed) { start(); fill(); }
+    $("note").textContent = "Words are up to date with the sheet.";
+  } catch (e) {
+    $("note").textContent = "Could not read the sheet. Check the link and internet. The saved words still work.";
+  }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) sync(); });
+
 function loadLink() {
   if (!location.hash.startsWith("#list=")) return;
   try {
@@ -274,6 +324,7 @@ function loadLink() {
 window.onhashchange = () => { loadLink(); start(); };
 loadLink();
 start();
+sync();
 </script>
 </body>
 </html>
