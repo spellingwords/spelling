@@ -55,6 +55,7 @@ canvas{width:100%;height:240px;touch-action:none;border:2px solid var(--rule);bo
 </main>
 <script>
 const KEY = "spellingStudio3";
+const SHEET = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTN1G3phsEC_IbKiLTAgAhjOyCe6njkIGxBoPX0fIZXeLrE8bYYYj42HMLEHZwnFjCPyOBqN_xbA0nu/pub?gid=0&single=true&output=csv";
 const $ = id => document.getElementById(id);
 const sample = list => list.map(w => ({ w, s: "" }));
 let data = {
@@ -222,7 +223,7 @@ async function finish() {
 function fill() {
   $("name").value = kid().name;
   $("hook").value = kid().hook;
-  $("sheet").value = data.sheet || "";
+  $("sheet").value = data.sheet || SHEET;
   $("words").value = kid().words.map(x => x.s ? x.w + " | " + x.s : x.w).join("\n");
   $("link").hidden = true;
   $("note").textContent = "";
@@ -282,8 +283,7 @@ function readCSV(text) {
   return rows;
 }
 async function sync() {
-  const url = data.sheet;
-  if (!url) return;
+  const url = data.sheet || SHEET;
   try {
     const res = await fetch(url + (url.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store" });
     const text = await res.text();
