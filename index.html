@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weekly Spelling Studio</title>
+<style>
+:root{--ink:#17324d;--paper:#fff;--bg:#e8f3f1;--blue:#2456b3;--rule:#b9d4ee;--red:#c2413b;--green:#1f7a4d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.45 "Trebuchet MS",Verdana,sans-serif}
+main{max-width:680px;margin:auto;padding:14px}
+h1{font-size:1.5rem;margin:6px 0}
+section{background:var(--paper);border-radius:14px;padding:16px;margin-top:12px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+button{font:inherit;font-weight:bold;padding:11px 16px;border-radius:10px;border:2px solid var(--blue);background:#fff;color:var(--blue);cursor:pointer}
+button.on,button.go{background:var(--blue);color:#fff}
+input,textarea{font:inherit;width:100%;padding:12px;border:2px solid var(--rule);border-radius:10px;color:var(--ink)}
+canvas{width:100%;height:240px;touch-action:none;border:2px solid var(--rule);border-radius:10px;background:linear-gradient(#fff 49%,var(--rule) 49% 50%,#fff 50% 79%,var(--red) 79% 80%,#fff 80%)}
+.choices button{width:100%;text-align:left;font-size:1.3rem}
+.good{color:var(--green);font-weight:bold}.bad{color:var(--red);font-weight:bold}
+.big{font-size:2rem;font-weight:bold}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Weekly Spelling Studio</h1>
+<div class="row" id="kids"></div>
+<div class="row" id="modes"></div>
+<section id="play"></section>
+<div class="row"><button id="parent">Parent setup</button></div>
+<section id="setup" hidden>
+  <div id="lock">
+    <p id="pinMsg"></p>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="off">
+    <div class="row"><button class="go" id="unlock">Open setup</button></div>
+  </div>
+  <div id="form" hidden>
+    <p>Editing the child selected at the top.</p>
+    <label>Name<input id="name"></label>
+    <label>Words, one per line. To add a sentence: word | sentence
+      <textarea id="words" rows="10"></textarea></label>
+    <label>Google Sheet link (published as CSV). When set, the sheet replaces the lists above.
+      <input id="sheet" type="url"></label>
+    <label>Email alert address (Formspree or Apps Script link)<input id="hook" type="url"></label>
+    <div class="row">
+      <button class="go" id="save">Save list</button>
+      <button id="share">Make share link</button>
+      <button id="close">Close</button>
+    </div>
+    <p id="note"></p>
+    <input id="link" readonly hidden>
+  </div>
+</section>
+</main>
+<script>
+const KEY = "spellingStudio3";
+const SHEET = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTN1G3phsEC_IbKiLTAgAhjOyCe6njkIGxBoPX0fIZXeLrE8bYYYj42HMLEHZwnFjCPyOBqN_xbA0nu/pub?gid=0&single=true&output=csv";
+const $ = id => document.getElementById(id);
+const sample = list => list.map(w => ({ w, s: "" }));
+let data = {
+  kid: 0, pin: "",
+  kids: [
+    { name: "Harrison", hook: "", words: sample(["A.M.", "P.M.", "Blvd.", "Ave.", "St."]) },
+    { name: "Cameron", hook: "", words: sample(["Mon.", "Tues.", "Jan.", "Feb.", "Dr."]) }
+  ]
+};
+try { data = JSON.parse(localStorage.getItem(KEY)) || data; } catch (e) {}
+const store = () => { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {} };
+
+const SAY = { "A.M.": "A M", "P.M.": "P M", "Blvd.": "Boulevard", "Ave.": "Avenue", "St.": "Street",
+  "Dr.": "Doctor", "Mon.": "Monday", "Tues.": "Tuesday", "Jan.": "January", "Feb.": "February",
+  "Mar.": "March", "Apr.": "April", "Aug.": "August", "Sept.": "September", "Oct.": "October", "Nov.": "November",
+  "Dec.": "December", "Wed.": "Wednesday", "Thurs.": "Thursday", "Fri.": "Friday", "Sat.": "Saturday", "Sun.": "Sunday",
+  "Rd.": "Road", "Mr.": "Mister", "Mrs.": "Missus" };
+const MODES = ["Type it", "Write it", "Pick it"];
+let mode = 0, i = 0, score = 0, missed = [], done = false;
+const kid = () => data.kids[data.kid];
+
+function el(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+function button(text, fn, cls) {
+  const b = el("button", text, cls);
+  b.type = "button";
+  b.onclick = fn;
+  return b;
+}
+function speak(text, rate) {
+  if (!window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "en-US";
+  u.rate = rate || 0.9;
+  speechSynthesis.speak(u);
+}
+const spoken = w => SAY[w] || w;
+// Ignore invisible characters, doubled spaces and curly apostrophes when checking
+const clean = t => t.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, " ").trim();
+function sayWord(rate, withSentence) {
+  const item = kid().words[i];
+  const [sentence, say = ""] = item.s.split("|");
+  speak((say.trim() || spoken(item.w)) + (withSentence ? ". " + sentence : ""), rate);
+}
+
+function menus() {
+  $("kids").replaceChildren(...data.kids.map((k, n) =>
+    button(k.name, () => { data.kid = n; store(); fill(); start(); }, n === data.kid ? "on" : "")));
+  $("modes").replaceChildren(...MODES.map((m, n) =>
+    button(m, () => { mode = n; start(); }, n === mode ? "on" : "")));
+}
+function start() {
+  i = 0; score = 0; missed = [];
+  menus();
+  question();
+}
+function question() {
+  done = false;
+  const p = $("play");
+  const item = kid().words[i];
+  p.replaceChildren(el("p", "Word " + (i + 1) + " of " + kid().words.length));
+  const hear = el("div", "", "row");
+  hear.append(button("🔊 Hear it", () => sayWord(), "go"), button("🐢 Slowly", () => sayWord(0.5)));
+  if (item.s.split("|")[0].trim()) hear.append(button("💬 In a sentence", () => sayWord(0.9, true)));
+  p.append(hear);
+  if (/\.$/.test(item.w)) p.append(el("p", "Write the abbreviation."));
+  const result = el("div");
+
+  if (mode === 0) {
+    const box = el("input");
+    box.autocomplete = "off";
+    box.spellcheck = false;
+    box.setAttribute("autocorrect", "off");
+    box.setAttribute("autocapitalize", "none");
+    const check = () => { if (box.value.trim()) grade(clean(box.value) === clean(item.w), result); };
+    box.onkeydown = e => { if (e.key === "Enter") check(); };
+    p.append(box, button("Check", check, "go"));
+  } else if (mode === 1) {
+    const c = el("canvas");
+    p.append(c);
+    c.width = c.clientWidth;
+    c.height = c.clientHeight;
+    const g = c.getContext("2d");
+    g.lineWidth = 6; g.lineCap = "round"; g.strokeStyle = "#17324d";
+    let down = false;
+    const at = e => {
+      const r = c.getBoundingClientRect();
+      return [e.clientX - r.left, e.clientY - r.top];
+    };
+    c.onpointerdown = e => { down = true; c.setPointerCapture(e.pointerId); g.beginPath(); g.moveTo(...at(e)); };
+    c.onpointermove = e => { if (down) { g.lineTo(...at(e)); g.stroke(); } };
+    c.onpointerup = c.onpointercancel = () => { down = false; };
+    const row = el("div", "", "row");
+    row.append(button("Erase", () => g.clearRect(0, 0, c.width, c.height)),
+      button("Show answer", () => {
+        if (result.childNodes.length) return;
+        result.append(el("p", item.w, "big"), el("p", "Does yours match, capitals and periods too?"));
+        result.append(button("Yes, it matches", () => grade(true, result), "go"),
+          button("Not yet", () => grade(false, result)));
+      }, "go"));
+    p.append(row);
+  } else {
+    const list = el("div", "", "row choices");
+    choices(item.w).forEach(x => list.append(button(x, () => grade(x === item.w, result))));
+    p.append(list);
+  }
+  p.append(result);
+}
+function choices(w) {
+  const set = new Set([w]);
+  const tries = [
+    w.replace(/\./g, ""),
+    w[0] === w[0].toLowerCase() ? w[0].toUpperCase() + w.slice(1) : w.toLowerCase(),
+    w.replace(/[aeiou]/i, ""),
+    w.replace(/([b-df-hj-np-tv-z])/i, "$1$1"),
+    w.slice(0, 1) + w.slice(2, 3) + w.slice(1, 2) + w.slice(3),
+    w + "e", w + "s"
+  ];
+  for (const t of tries) if (set.size < 4 && t) set.add(t);
+  return [...set].sort(() => Math.random() - 0.5);
+}
+function grade(ok, result) {
+  if (done) return;
+  done = true;
+  const item = kid().words[i];
+  if (ok) score++; else missed.push(item.w);
+  result.replaceChildren(
+    el("p", ok ? "Correct!" : "Not quite. It is: " + item.w, ok ? "good" : "bad"),
+    button(i + 1 < kid().words.length ? "Next word" : "Finish test", () => {
+      i++;
+      if (i < kid().words.length) question(); else finish();
+    }, "go"));
+}
+async function finish() {
+  const report = {
+    _subject: kid().name + " spelling: " + score + "/" + kid().words.length,
+    child: kid().name,
+    mode: MODES[mode],
+    score: score + "/" + kid().words.length,
+    missed: missed.join(", ") || "None",
+    time: new Date().toLocaleString()
+  };
+  const status = el("p");
+  $("play").replaceChildren(el("p", report.score, "big"), el("p", "Words to practice: " + report.missed),
+    status, button("Practice again", start, "go"));
+  const url = kid().hook;
+  if (!url) return;
+  status.textContent = "Sending your report…";
+  const google = url.startsWith("https://script.google.com/");
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      mode: google ? "no-cors" : "cors",
+      headers: { "Content-Type": google ? "text/plain" : "application/json", "Accept": "application/json" },
+      body: JSON.stringify(report)
+    });
+    if (!google && !res.ok) throw new Error("failed");
+    status.textContent = "Report sent.";
+  } catch (e) {
+    status.textContent = "The report did not send. Show this screen to a parent.";
+  }
+}
+
+function fill() {
+  $("name").value = kid().name;
+  $("hook").value = kid().hook;
+  $("sheet").value = data.sheet || SHEET;
+  $("words").value = kid().words.map(x => x.s ? x.w + " | " + x.s : x.w).join("\n");
+  $("link").hidden = true;
+  $("note").textContent = "";
+}
+function save() {
+  const words = $("words").value.split("\n").map(line => {
+    const [w, ...s] = line.split("|");
+    return { w: w.trim(), s: s.join("|").trim() };
+  }).filter(x => x.w);
+  if (!words.length) { $("note").textContent = "Add at least one word."; return false; }
+  data.kids[data.kid] = { name: $("name").value.trim() || "Kid " + (data.kid + 1), hook: $("hook").value.trim(), words };
+  data.sheet = $("sheet").value.trim();
+  store();
+  start();
+  $("note").textContent = "Saved on this device.";
+  sync();
+  return true;
+}
+$("parent").onclick = () => {
+  $("setup").hidden = false;
+  $("lock").hidden = false;
+  $("form").hidden = true;
+  $("pin").value = "";
+  $("pinMsg").textContent = data.pin ? "Enter your PIN." : "Choose a parent PIN (at least 4 digits).";
+};
+$("unlock").onclick = () => {
+  const v = $("pin").value;
+  if (!data.pin && /^\d{4,}$/.test(v)) { data.pin = v; store(); }
+  if (v !== data.pin || !v) { $("pinMsg").textContent = "That PIN did not work. Try again."; return; }
+  $("lock").hidden = true;
+  $("form").hidden = false;
+  fill();
+};
+$("save").onclick = save;
+$("close").onclick = () => { $("setup").hidden = true; };
+$("share").onclick = () => {
+  if (!save()) return;
+  const packed = encodeURIComponent(JSON.stringify({ n: data.kid, k: kid() }));
+  $("link").value = location.href.split("#")[0] + "#list=" + packed;
+  $("link").hidden = false;
+  $("link").select();
+  $("note").textContent = "Copy this link and open it on your child's tablet.";
+};
+
+function readCSV(text) {
+  const rows = [[""]];
+  let quoted = false;
+  for (let n = 0; n < text.length; n++) {
+    const c = text[n], row = rows[rows.length - 1];
+    if (c === '"') {
+      if (quoted && text[n + 1] === '"') { row[row.length - 1] += c; n++; }
+      else quoted = !quoted;
+    } else if (c === "," && !quoted) row.push("");
+    else if (c === "\n" && !quoted) rows.push([""]);
+    else if (c !== "\r") row[row.length - 1] += c;
+  }
+  return rows;
+}
+async function sync() {
+  const url = data.sheet || SHEET;
+  try {
+    const res = await fetch(url + (url.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store" });
+    const text = await res.text();
+    if (!res.ok || text.trim().startsWith("<")) throw new Error("not a CSV link");
+    const rows = readCSV(text).slice(1);
+    let changed = false;
+    data.kids.forEach((k, col) => {
+      const words = rows.map(r => {
+        const [w, ...s] = (r[col] || "").split("|");
+        return { w: w.trim(), s: s.join("|").trim() };
+      }).filter(x => x.w);
+      if (words.length && JSON.stringify(words) !== JSON.stringify(k.words)) {
+        k.words = words;
+        if (col === data.kid) changed = true;
+      }
+    });
+    store();
+    if (changed) { start(); fill(); }
+    $("note").textContent = "Words are up to date with the sheet.";
+  } catch (e) {
+    $("note").textContent = "Could not read the sheet. Check the link and internet. The saved words still work.";
+  }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) sync(); });
+
+function loadLink() {
+  if (!location.hash.startsWith("#list=")) return;
+  try {
+    const p = JSON.parse(decodeURIComponent(location.hash.slice(6)));
+    if ((p.n === 0 || p.n === 1) && p.k.words.length) {
+      data.kids[p.n] = p.k;
+      data.kid = p.n;
+      store();
+    }
+  } catch (e) {}
+  history.replaceState(null, "", location.pathname + location.search);
+}
+window.onhashchange = () => { loadLink(); start(); };
+loadLink();
+start();
+sync();
+</script>
+</body>
+</html>
